@@ -331,7 +331,7 @@ textarea{min-height:78px;resize:vertical}
     <div class="sect">Quick add</div>
     <div class="chips" id="qSuggest"></div>
     <div class="note" style="margin-top:18px">
-      <b>How it is used:</b> each query is paged through the repository search API, so <code>topic:games</code> with 5 pages means up to 500 repos considered. The API caps any single query at 1,000 results, which is why several narrow queries beat one broad one.
+      <b>How it is used:</b> each unique query is paged through the repository search API, so <code>topic:games</code> with 5 pages means up to 500 repos considered. Repeated queries are searched once, pagination stops when GitHub’s result count is exhausted, and duplicate results are removed as they arrive. The API caps any single query at 1,000 results, which is why several narrow queries beat one broad one.
     </div>
   </section>
 
@@ -408,7 +408,9 @@ textarea{min-height:78px;resize:vertical}
     </div>
     <div class="sect">Rules</div>
     <div class="chips">
-      <button class="chip" id="dupChip" type="button" aria-pressed="false">Allow duplicate files</button>
+      <button class="chip" id="dupNameChip" type="button" aria-pressed="false">Skip duplicate repo names</button>
+      <button class="chip" id="dupFileChip" type="button" aria-pressed="true">Skip duplicate file contents</button>
+      <button class="chip" id="dupRepoChip" type="button" aria-pressed="false">Skip entirely duplicated repos</button>
       <button class="chip" id="extChip" type="button" aria-pressed="true">Allow files that need external assets</button>
       <button class="chip" id="blankChip" type="button" aria-pressed="true">Skip blank files</button>
     </div>
@@ -484,7 +486,7 @@ textarea{min-height:78px;resize:vertical}
     <div class="card" id="organizer" style="margin-top:18px;padding:16px">
       <div class="row" style="justify-content:space-between;align-items:flex-start">
         <div><h3 style="font-size:17px">Arrange your archive</h3>
-          <div class="hint" style="margin-top:4px">Review the collected file paths and move selected files into a folder before creating your ZIP or exporting the raw folder. Changes are saved in this browser. Parts already auto-downloaded during scraping cannot be reorganized.</div>
+          <div class="hint" style="margin-top:4px">Review the collected file paths and move selected files into a folder before creating your ZIP or exporting the raw folder. By default, archive paths group by GitHub owner and sort repositories into numbered folders. Changes are saved in this browser. Parts already auto-downloaded during scraping cannot be reorganized.</div>
         </div>
         <span class="pill" id="organizerCount">0 files</span>
       </div>
@@ -507,6 +509,11 @@ textarea{min-height:78px;resize:vertical}
           <button class="btn ghost" id="fileNext" type="button" style="padding:7px 11px;font-size:12px">Next →</button>
         </div>
       </div>
+    </div>
+    <div class="field" style="margin-top:16px;max-width:560px">
+      <label for="archiveLabel">Scrape / archive name</label>
+      <input id="archiveLabel" type="text" maxlength="120" value="The First Scrape" placeholder="The First Scrape">
+      <div class="hint">ZIP names use this label compressed with gzip and encoded as Base64URL when supported. If gzip streams are unavailable, a readable filename is used instead. This is not encryption.</div>
     </div>
     <div class="sect" style="margin-top:20px">Archive format</div>
     <div class="fmt-cards" id="fmtCards2"></div>
@@ -539,7 +546,7 @@ textarea{min-height:78px;resize:vertical}
 
 <script>
 'use strict';
-const BUILD = 'Release 2.1';
+const BUILD = 'Release 2.2';
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -715,8 +722,9 @@ const PRESETS = {
 const LS = 'reposcrape.release.v1';
 const S = {
   os: null, power: null, queries: [], pat: '', maxPages: 5, sort: 'best', forks: false, archived: false, maxRepos: 300,
-  format: 'zip', partMB: 250, maxParts: 0, stopGB: 0, autoPart: false,
-  exts: new Set(['html','css','js','json']), custom: '', dup: false, allowExt: true, skipBlank: true,
+  format: 'zip', partMB: 250, maxParts: 0, stopGB: 0, autoPart: false, archiveLabel: 'The First Scrape',
+  exts: new Set(['html','css','js','json']), custom: '', skipDuplicateNames: false, skipDuplicateFiles: true, skipDuplicateRepos: false,
+  repoFingerprints: {}, allowExt: true, skipBlank: true,
   minKB: 0, maxKB: 4096, maxFilesRepo: 400, excludeDirs: 'node_modules,.git,dist,build,vendor,target,.next',
   repos: [], picked: new Set(),
   completedRepos: new Set(), inProgressRepo: null,
@@ -730,7 +738,9 @@ function save() {
     localStorage.setItem(LS, JSON.stringify({
       os: S.os, power: S.power, queries: S.queries, pat: S.pat, maxPages: S.maxPages, sort: S.sort,
       forks: S.forks, archived: S.archived, maxRepos: S.maxRepos, format: S.format, partMB: S.partMB,
-      maxParts: S.maxParts, stopGB: S.stopGB, autoPart: S.autoPart, exts: Array.from(S.exts), custom: S.custom, dup: S.dup,
+      maxParts: S.maxParts, stopGB: S.stopGB, autoPart: S.autoPart, archiveLabel: S.archiveLabel,
+      exts: Array.from(S.exts), custom: S.custom, skipDuplicateNames: S.skipDuplicateNames,
+      skipDuplicateFiles: S.skipDuplicateFiles, skipDuplicateRepos: S.skipDuplicateRepos,
       allowExt: S.allowExt, skipBlank: S.skipBlank, minKB: S.minKB, maxKB: S.maxKB,
       maxFilesRepo: S.maxFilesRepo, excludeDirs: S.excludeDirs
     }));
@@ -743,6 +753,7 @@ function load() {
     const o = JSON.parse(raw);
     Object.keys(o).forEach(k => {
       if (k === 'exts') S.exts = new Set(o.exts || []);
+      else if (k === 'dup') S.skipDuplicateFiles = !o.dup;
       else if (k in S) S[k] = o[k];
     });
   } catch (e) {}
@@ -2128,7 +2139,9 @@ function effectiveExts() {
 function paintFilterNote() {
   const n = effectiveExts().size;
   $('#filterNote').innerHTML = 'Scraping <b>' + (n || 0) + '</b> file type' + (n === 1 ? '' : 's') +
-    ' · duplicates ' + (S.dup ? '<b>allowed</b>' : 'skipped') +
+    ' · same-name repos ' + (S.skipDuplicateNames ? '<b>skipped</b>' : 'kept') +
+    ' · repeated file contents ' + (S.skipDuplicateFiles ? '<b>skipped</b>' : 'kept') +
+    ' · identical repo trees ' + (S.skipDuplicateRepos ? '<b>skipped</b>' : 'kept') +
     ' · external-asset files ' + (S.allowExt ? '<b>kept</b>' : 'dropped') +
     ' · blank files ' + (S.skipBlank ? 'skipped' : 'kept') +
     ' · ' + (Number(S.maxFilesRepo) || 0) + ' files max per repo.';
@@ -2232,10 +2245,60 @@ function replayLogs() {
 /* ---------------- step 8: download ---------------- */
 let cachedPartsMeta = null;
 let organizerFiles = [];
+let repoArchivePrefixes = new Map();
 let organizerPage = 0;
 const organizerPageSize = 200;
 const selectedFileSeqs = new Set();
-function archivePathFor(file) { return file.archivePath || ('Repo - ' + file.repo + '/' + file.path); }
+function archivePathFor(file) {
+  if (file.archivePath) return file.archivePath;
+  const repo = String(file.repo || 'unknown/unknown');
+  const owner = repo.split('/')[0] || 'unknown';
+  const repoName = repo.split('/').slice(1).join('/') || repo;
+  const prefix = repoArchivePrefixes.get(repo) || (owner + '/Repo 001 - ' + repoName);
+  return prefix + '/' + file.path;
+}
+let archiveLabelCache = { label: '', stem: '' };
+let archiveLabelPromise = null;
+function readableArchiveStem(label) {
+  return 'reposcrape-' + String(label).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70);
+}
+async function compressLabelToBase64Url(label) {
+  if (typeof CompressionStream !== 'function') throw new Error('This browser does not support gzip label compression.');
+  const stream = new CompressionStream('gzip');
+  const writer = stream.writable.getWriter();
+  await writer.write(new TextEncoder().encode(label));
+  await writer.close();
+  const bytes = new Uint8Array(await new Response(stream.readable).arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+function updateArchiveLabelCache() {
+  const label = String($('#archiveLabel').value || 'The First Scrape').trim() || 'The First Scrape';
+  S.archiveLabel = label;
+  save();
+  archiveLabelPromise = compressLabelToBase64Url(label).then(encoded => {
+    archiveLabelCache = { label, stem: 'reposcrape-' + encoded };
+    return archiveLabelCache.stem;
+  }).catch(e => { archiveLabelCache = { label, stem: readableArchiveStem(label) }; return archiveLabelCache.stem; });
+  return archiveLabelPromise;
+}
+async function archiveFileStem() {
+  const label = String($('#archiveLabel').value || 'The First Scrape').trim() || 'The First Scrape';
+  if (baseFormat() !== 'zip' || typeof CompressionStream !== 'function') return readableArchiveStem(label);
+  if (archiveLabelCache.label === label && archiveLabelCache.stem) return archiveLabelCache.stem;
+  if (archiveLabelPromise) {
+    const stem = await archiveLabelPromise;
+    if (archiveLabelCache.label === label && stem) return stem;
+  }
+  return await compressLabelToBase64Url(label).then(encoded => {
+    archiveLabelCache = { label, stem: 'reposcrape-' + encoded };
+    return archiveLabelCache.stem;
+  });
+}
+function partFileName(stem, i, total, ext) {
+  return stem + (total > 1 ? '-part' + i + 'of' + total : (i > 1 || total === 0 ? '-part' + i : '')) + '.' + ext;
+}
 function paintOrganizer() {
   const q = ($('#fileSearch').value || '').trim().toLowerCase();
   const matches = organizerFiles.filter(f => !q || (archivePathFor(f) + ' ' + f.repo).toLowerCase().includes(q));
@@ -2260,8 +2323,28 @@ function paintOrganizer() {
   $('#selectVisibleFiles').disabled = !visible.length || packing;
   $('#clearFileSelection').disabled = !selectedFileSeqs.size || packing;
 }
+function rebuildRepoArchivePrefixes() {
+  const reposByOwner = new Map();
+  const fullNames = new Set(organizerFiles.map(file => String(file.repo || 'unknown/unknown')));
+  S.repos.filter(repo => S.picked.has(repo.full)).forEach(repo => fullNames.add(repo.full));
+  fullNames.forEach(full => {
+    const split = full.split('/');
+    const owner = split[0] || 'unknown';
+    if (!reposByOwner.has(owner)) reposByOwner.set(owner, new Set());
+    reposByOwner.get(owner).add(full);
+  });
+  repoArchivePrefixes = new Map();
+  Array.from(reposByOwner.keys()).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())).forEach(owner => {
+    const repos = Array.from(reposByOwner.get(owner)).sort((a, b) => a.split('/').slice(1).join('/').toLowerCase().localeCompare(b.split('/').slice(1).join('/').toLowerCase()));
+    repos.forEach((full, i) => {
+      const repoName = full.split('/').slice(1).join('/') || full;
+      repoArchivePrefixes.set(full, owner + '/Repo ' + String(i + 1).padStart(3, '0') + ' - ' + repoName);
+    });
+  });
+}
 async function refreshOrganizer() {
   organizerFiles = await DISK.getArchiveFiles();
+  rebuildRepoArchivePrefixes();
   organizerFiles.sort((a, b) => archivePathFor(a).localeCompare(archivePathFor(b)) || a.seq - b.seq);
   const validSeqs = new Set(organizerFiles.map(f => f.seq));
   Array.from(selectedFileSeqs).forEach(seq => { if (!validSeqs.has(seq)) selectedFileSeqs.delete(seq); });
@@ -2389,25 +2472,39 @@ async function doSearch() {
   const btn = $('#btnSearch'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Searching…';
   $('#searchState').textContent = '';
   const found = new Map();
+  const seenNames = new Set();
+  const queries = [];
+  const seenQueries = new Set();
+  S.queries.forEach(q => {
+    const normalized = String(q).trim().replace(/\s+/g, ' ').toLowerCase();
+    if (normalized && !seenQueries.has(normalized)) { seenQueries.add(normalized); queries.push(q); }
+  });
   try {
-    for (const q of S.queries) {
-      for (let p = 1; p <= Number(S.maxPages || 5); p++) {
-        $('#searchState').textContent = 'query ' + (S.queries.indexOf(q) + 1) + '/' + S.queries.length + ' · page ' + p;
+    for (let qi = 0; qi < queries.length; qi++) {
+      const q = queries[qi];
+      const maxPages = Math.max(1, Math.min(10, Number(S.maxPages) || 5));
+      for (let p = 1; p <= maxPages; p++) {
+        $('#searchState').textContent = 'query ' + (qi + 1) + '/' + queries.length + ' · page ' + p;
         let r;
         try { r = await searchQuery(q, p); }
         catch (e) { toast('“' + q + '” failed: ' + e.message, 'bad'); break; }
-        r.items.forEach(it => { if (!found.has(it.full)) found.set(it.full, it); });
-        if (r.items.length < 100) break;
-        if (found.size >= Number(S.maxRepos || 300)) break;
-        await sleep(220);
+        r.items.forEach(it => {
+          const nameKey = String(it.repo || '').toLowerCase();
+          if (found.has(it.full) || (S.skipDuplicateNames && seenNames.has(nameKey))) return;
+          found.set(it.full, it);
+          seenNames.add(nameKey);
+        });
+        const maxRepos = Math.max(1, Number(S.maxRepos) || 300);
+        if (found.size >= maxRepos || r.items.length < 100 || p * 100 >= r.total) break;
+        await sleep(120);
       }
-      if (found.size >= Number(S.maxRepos || 300)) break;
+      if (found.size >= Math.max(1, Number(S.maxRepos) || 300)) break;
     }
-    S.repos = Array.from(found.values()).slice(0, Number(S.maxRepos || 300));
+    S.repos = Array.from(found.values()).slice(0, Number(S.maxRepos) || 300);
     S.picked = new Set(S.repos.map(r => r.full));
     renderRepos();
     saveSessionNow();
-    $('#searchState').textContent = S.repos.length ? ('found ' + fmtNum(S.repos.length) + ' repos') : 'nothing found';
+    $('#searchState').textContent = S.repos.length ? ('found ' + fmtNum(S.repos.length) + ' unique repos' + (queries.length < S.queries.length ? ' · repeated queries skipped' : '')) : 'nothing found';
     if (S.repos.length) toast(fmtNum(S.repos.length) + ' repos found', 'ok');
   } finally {
     btn.disabled = false; btn.textContent = 'Search GitHub';
@@ -2444,6 +2541,7 @@ function buildSessionSnapshot() {
     step,
     scrapeStatus: S.scrapeStatus,
     repos: S.repos,
+    repoFingerprints: S.repoFingerprints,
     picked: Array.from(S.picked),
     completedRepos: Array.from(S.completedRepos),
     inProgressRepo: S.inProgressRepo,
@@ -2484,6 +2582,21 @@ async function hashBytes(bytes) {
   let h = 5381;
   for (let i = 0; i < bytes.length; i += 7) h = ((h << 5) + h + bytes[i]) | 0;
   return 'h' + (h >>> 0).toString(16) + bytes.length;
+}
+function fingerprintTree(blobs) {
+  const ordered = blobs.slice().sort((a, b) => a.path.localeCompare(b.path));
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+  const add = (text) => {
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+    }
+    h1 = Math.imul(h1 ^ 31, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ 131, 0x85ebca6b) >>> 0;
+  };
+  ordered.forEach(file => add(file.path + '\\0' + (file.sha || file.size || 0)));
+  return ordered.length + ':' + h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 }
 function extOf(p) { const m = /\.([A-Za-z0-9]+)$/.exec(p || ''); return m ? m[1].toLowerCase() : ''; }
 function dirSkipped(p) {
@@ -2566,6 +2679,7 @@ async function flushAutoPartIfReady() {
 }
 
 async function startScrape() {
+  rebuildRepoArchivePrefixes();
   const allPicked = S.repos.filter(r => S.picked.has(r.full));
   if (!allPicked.length) { toast('Tick at least one repo', 'bad'); return; }
   const picked = allPicked.filter(r => !S.completedRepos.has(r.full));
@@ -2610,6 +2724,20 @@ async function startScrape() {
         ? Object.entries(DEMO.find(d => d.full === repo.full).files).map(([p, size]) => ({ path: p, size }))
         : await fetchTree(repo.full);
 
+      const treeFingerprint = fingerprintTree(blobs);
+      const duplicateRepo = Object.keys(S.repoFingerprints || {}).find(full => full !== repo.full && S.repoFingerprints[full] === treeFingerprint);
+      S.repoFingerprints[repo.full] = treeFingerprint;
+      if (S.skipDuplicateRepos && duplicateRepo) {
+        S.completedRepos.add(repo.full);
+        S.stats.repos = S.completedRepos.size;
+        S.stats.skipped++;
+        S.inProgressRepo = null;
+        saveSessionNow(true);
+        logLine('↪ <b>' + esc(repo.full) + '</b> — same complete file tree as ' + esc(duplicateRepo) + ', skipped', 'acc');
+        paintStats();
+        continue;
+      }
+
       const alreadyPaths = isResume ? await DISK.getRepoPaths(repo.full) : null;
       const wantedAll = blobs.filter(b => {
         const ext = extOf(b.path);
@@ -2633,8 +2761,8 @@ async function startScrape() {
           if (!bytes.length) { S.stats.skipped++; return; }
           if (S.skipBlank && isBlank(bytes)) { S.stats.skipped++; return; }
           if (!S.allowExt && needsAssets(bytes)) { S.stats.skipped++; return; }
-          const h = await hashBytes(bytes);
-          if (!S.dup) {
+          const h = S.skipDuplicateFiles ? await hashBytes(bytes) : null;
+          if (h) {
             if (inFlightHashes.has(h) || await DISK.hasSeen(h)) { S.stats.skipped++; return; }
             inFlightHashes.add(h);
           }
@@ -2643,7 +2771,7 @@ async function startScrape() {
           try {
             await DISK.saveFile({
               repo: repo.full, path: b.path, size: sz, crc, dateMs: Date.now(),
-              hash: S.dup ? null : h, bytes
+              hash: h, bytes
             });
           } finally {
             inFlightHashes.delete(h);
@@ -2698,13 +2826,6 @@ async function startScrape() {
    Streaming Packing & Zero-RAM Download / Direct-to-Disk
    ============================================================ */
 function baseFormat() { return S.format.replace(/\.gz$/, ''); }
-function stamp() {
-  const d = new Date(), p = n => String(n).padStart(2, '0');
-  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
-}
-function partFileName(runStamp, i, total, ext) {
-  return 'reposcrape-' + runStamp + (total > 1 ? '-part' + i + 'of' + total : '') + '.' + ext;
-}
 function triggerBrowserFileDownload(blobOrFile, filename) {
   const url = URL.createObjectURL(blobOrFile);
   const a = document.createElement('a');
@@ -2714,9 +2835,12 @@ function triggerBrowserFileDownload(blobOrFile, filename) {
 
 function makePartIterator(partMeta) {
   return async (emit) => {
+    const records = [];
+    await DISK.forEachInRange(partMeta.startSeq, partMeta.endSeq, true, async meta => { records.push(meta); });
+    records.sort((a, b) => archivePathFor(a).localeCompare(archivePathFor(b)) || a.seq - b.seq);
     const seenNames = new Map();
-    await DISK.forEachInRange(partMeta.startSeq, partMeta.endSeq, true, async (meta) => {
-      let name = meta.archivePath || ('Repo - ' + meta.repo + '/' + meta.path);
+    for (const meta of records) {
+      let name = archivePathFor(meta);
       if (seenNames.has(name)) {
         const n = seenNames.get(name) + 1;
         seenNames.set(name, n);
@@ -2731,7 +2855,7 @@ function makePartIterator(partMeta) {
         dateMs: meta.dateMs,
         readData: () => DISK.readFileBytes(meta)
       });
-    });
+    }
   };
 }
 
@@ -2757,7 +2881,8 @@ async function packPartToSink(partMeta, sink, onProgress) {
 
 async function packAndBrowserDownloadPart(partMeta, partNum, totalParts) {
   const ext = S.format;
-  const name = partFileName(stamp(), partNum, totalParts || partNum, ext);
+  const stem = await archiveFileStem();
+  const name = partFileName(stem, partNum, totalParts || 0, ext);
   const dlSink = await DISK.createOpfsDlSink(name);
   const t0 = performance.now();
 
@@ -2804,13 +2929,13 @@ async function doStreamToDisk() {
   if (!parts.length) { toast('Nothing to download yet', 'bad'); return; }
 
   const ext = S.format;
-  const runStamp = stamp();
+  const stem = await archiveFileStem();
 
   // MUST call showSaveFilePicker / showDirectoryPicker as VERY FIRST await in click handler!
   let singleHandle = null, dirHandle = null;
   try {
     if (parts.length === 1) {
-      singleHandle = await window.showSaveFilePicker({ suggestedName: partFileName(runStamp, 1, 1, ext) });
+      singleHandle = await window.showSaveFilePicker({ suggestedName: partFileName(stem, 1, 1, ext) });
     } else {
       dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
     }
@@ -2829,7 +2954,7 @@ async function doStreamToDisk() {
     for (let i = 0; i < parts.length; i++) {
       if (cancelPack) throw new Error('Cancelled');
       const partMeta = parts[i];
-      const name = partFileName(runStamp, i + 1, parts.length, ext);
+      const name = partFileName(stem, i + 1, parts.length, ext);
       const fh = singleHandle || await dirHandle.getFileHandle(name, { create: true });
       const writable = await fh.createWritable();
       const t0 = performance.now();
@@ -2940,7 +3065,7 @@ async function doExportFolder() {
     const startSeq = meta.parts[0].startSeq, endSeq = meta.parts[meta.parts.length - 1].endSeq;
     await DISK.forEachInRange(startSeq, endSeq, true, async (f) => {
       if (cancelPack) throw new Error('Cancelled');
-      const parts = (f.archivePath || ('Repo - ' + f.repo + '/' + f.path)).split('/').filter(Boolean);
+      const parts = archivePathFor(f).split('/').filter(Boolean);
       const fileName = parts.pop();
       const folder = await ensureSubdir(parts);
       const fh = await folder.getFileHandle(fileName, { create: true });
@@ -3002,7 +3127,10 @@ function paintAll() {
   $('#forksChip').setAttribute('aria-pressed', String(!!S.forks));
   $('#archChip').setAttribute('aria-pressed', String(!!S.archived));
   $('#autoPartChip').setAttribute('aria-pressed', String(!!S.autoPart));
-  $('#dupChip').setAttribute('aria-pressed', String(!!S.dup));
+  $('#dupNameChip').setAttribute('aria-pressed', String(!!S.skipDuplicateNames));
+  $('#dupFileChip').setAttribute('aria-pressed', String(!!S.skipDuplicateFiles));
+  $('#dupRepoChip').setAttribute('aria-pressed', String(!!S.skipDuplicateRepos));
+  $('#archiveLabel').value = S.archiveLabel || 'The First Scrape';
   $('#extChip').setAttribute('aria-pressed', String(!!S.allowExt));
   $('#blankChip').setAttribute('aria-pressed', String(!!S.skipBlank));
   $('#buildPill').textContent = BUILD;
@@ -3012,6 +3140,7 @@ async function clearSavedSession() {
   if (running || packing) { toast('Stop the current operation first', 'bad'); return; }
   await DISK.clearAll();
   S.completedRepos.clear();
+  S.repoFingerprints = {};
   S.inProgressRepo = null;
   S.stats = { files: 0, bytes: 0, repos: 0, skipped: 0 };
   S.unpackedFiles = 0; S.unpackedBytes = 0; S.partsDownloaded = 0;
@@ -3119,7 +3248,12 @@ function wire() {
     else S.exts = new Set(PRESETS[k] || []);
     save(); renderExts(); paintNav();
   });
-  bindChip('#dupChip', 'dup', paintFilterNote);
+  bindChip('#dupNameChip', 'skipDuplicateNames', paintFilterNote);
+  bindChip('#dupFileChip', 'skipDuplicateFiles', paintFilterNote);
+  bindChip('#dupRepoChip', 'skipDuplicateRepos', paintFilterNote);
+  bindText('#archiveLabel', 'archiveLabel');
+  $('#archiveLabel').addEventListener('input', updateArchiveLabelCache);
+  updateArchiveLabelCache();
   bindChip('#extChip', 'allowExt', paintFilterNote);
   bindChip('#blankChip', 'skipBlank', paintFilterNote);
 
@@ -3243,6 +3377,7 @@ function showRestoredBanner(sess) {
     let startStep = 1;
     if (sess || allDisk.totalFiles > 0) {
       if (sess && Array.isArray(sess.repos)) S.repos = sess.repos;
+      if (sess && sess.repoFingerprints && typeof sess.repoFingerprints === 'object') S.repoFingerprints = sess.repoFingerprints;
       if (sess && Array.isArray(sess.picked)) S.picked = new Set(sess.picked);
       if (sess && Array.isArray(sess.completedRepos)) S.completedRepos = new Set(sess.completedRepos);
       S.inProgressRepo = (sess && sess.inProgressRepo) || null;
