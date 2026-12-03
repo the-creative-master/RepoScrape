@@ -1,5 +1,7 @@
 # RepoScrape — Bulk GitHub Repository Scraper
 
+**Release 2.2** adds faster repository search, configurable duplicate detection, GitHub-owner-organized archives, and compressed archive labels.
+
 RepoScrape is a self-contained, browser-based tool for searching GitHub repositories and collecting matching files. It turns repository searches into downloadable archives without requiring a server or installation.
 
 Open `index.html` to use the app. The interface guides you through an eight-step wizard:
@@ -26,6 +28,10 @@ Open `index.html` to use the app. The interface guides you through an eight-step
 - ZIP, 7z, TAR, ZIP.GZ, 7Z.GZ, and TAR.GZ output options
 - Browser-only collection and local ZIP/TAR/7z packing
 - Download-stage archive organizer to inspect all collected file paths and move selected files into custom folders before packing
+- Repository search skips repeated queries, stops pagination when the result set is exhausted, and supports duplicate-name filtering
+- Independent controls to skip same-named repositories, duplicate file contents, or repositories with identical complete file trees
+- ZIP paths grouped by GitHub owner, with repositories numbered and named (for example, `owner/Repo 001 - project/...`)
+- Editable ZIP archive labels compressed with gzip and encoded as Base64URL (reversible; not encryption)
 - Offline demo repositories for trying the interface without network access
 - Persistent browser settings using `localStorage`
 - Optional Screen Wake Lock to keep scraping tabs active
@@ -98,7 +104,9 @@ glsl, frag, lua
 
 ### Scrape rules
 
-- **Duplicate files:** skip repeated file contents across repositories.
+- **Duplicate file contents:** optionally skip identical file bytes across repositories.
+- **Duplicate repository names:** optionally skip repositories with the same repo name, even under different GitHub owners.
+- **Duplicate repositories:** optionally skip a repository when its full tree (paths and blob hashes) matches a previously encountered repository.
 - **External asset files:** optionally drop scripts or markup that reference external assets.
 - **Blank files:** skip files containing only whitespace or null characters.
 - **Excluded directories:** skip folders such as `node_modules`, `.git`, `dist`, `build`, and `vendor`.
@@ -117,7 +125,7 @@ glsl, frag, lua
 | 7Z.GZ | Streamed 7z piped through gzip |
 | TAR.GZ | Streamed TAR piped through gzip, common on Unix systems |
 
-ZIP and TAR/7z support depends on the browser and build codec support. The app streams archives one file at a time from disk and supports direct-to-disk saving via the File System Access API (`Stream directly to disk` or `Export raw folder`) as well as standard browser downloads.
+ZIP and TAR/7z support depends on the browser and build codec support. The app streams archives one file at a time from disk and supports direct-to-disk saving via the File System Access API (`Stream directly to disk` or `Export raw folder`) as well as standard browser downloads. Archive entries are grouped by GitHub owner, then ordered into numbered repository folders such as `octocat/Repo 001 - hello-world/README.md`. ZIP filenames encode the editable archive label as gzip-compressed Base64URL; this is reversible obfuscation/compression, not encryption.
 
 ## Privacy and Data Handling
 
